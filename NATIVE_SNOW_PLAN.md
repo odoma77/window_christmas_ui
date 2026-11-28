@@ -36,6 +36,11 @@ only; all drawings are our own). Winter wallpapers from that app are out of scop
   picture per layer, stacked twice and scrolled down by its own height forever, swaying sideways as a whole. Same sizes,
   opacities and speeds; flakes of a layer now sway together. Result with Heavy snow and the desktop fully visible: 30
   fps, no late frames, DWM 8-10 % CPU / 11 % GPU (Test build, 2026-11-28).
+- "Show desktop" (Win+D) raises the desktop window (`Progman`) over the app windows, and so over the cards at the bottom
+  of the z-order (app folder tile, clock) and the falling flakes. Their snow is on the topmost overlay and stayed,
+  floating where the tile had been (found 2026-11-28). The desktop window now counts as a cover for the windows under it
+  only: the cards' snow and bodies hide with them and come back with them. Bodies on the screen floor stand on the
+  desktop and stay. The cards and the flakes themselves are still hidden by Windows while the desktop is shown.
 - Falling flakes cost no CPU: compositor animations looping forever; DWM moves them (first one sprite per flake, now 4
   layer pictures, see above). Light/Normal/Heavy = 90/220/480 flakes.
 - Piles are not collisions of the drawn flakes: each surface (window top edge, dock top) grows by random small lumps at

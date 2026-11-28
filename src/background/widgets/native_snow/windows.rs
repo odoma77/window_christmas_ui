@@ -886,6 +886,11 @@ impl Snow {
         // room above a window for the balls and snowmen standing on it
         let (body_room, body_side) = (s.px(BODY_ROOM_DIP.0) as i32, s.px(BODY_ROOM_DIP.1) as i32);
         let mut above: Vec<RECT> = Vec::new();
+        // the desktop window, once seen: it lies under everything, except while "show desktop"
+        // (Win+D) raises it over the app windows, and then it hides the cards under it (the app
+        // folder tile, the clock) and their snow. Not in `above`: bodies on the screen floor
+        // stand on the desktop, in front of it.
+        let mut desktop: Option<RECT> = None;
         let mut surfaces = Vec::new();
         // the opened app folder covers its tile: the tile's snow falls off and none piles up
         // on it until the folder closes (user's choice)
@@ -898,6 +903,10 @@ impl Snow {
             // our own layers: they show nothing over the snow (the grab window is invisible but
             // takes the mouse; counting it as a cover cut the snow away under the mitten)
             if hwnd == self.hwnd || hwnd == self.tray_hwnd || hwnd == self.play.grab_hwnd() {
+                continue;
+            }
+            if desktop.is_none() && is_desktop_window(hwnd) {
+                desktop = Some(s.rect);
                 continue;
             }
             let Some(info) = classify(hwnd, self.own_pid, &s) else {
@@ -922,6 +931,7 @@ impl Snow {
                     max_dip: WINDOW_PILE_DIP,
                     covers: above
                         .iter()
+                        .chain(desktop.iter())
                         .filter(|r| intersects(r, &band))
                         .copied()
                         .collect(),
@@ -934,6 +944,7 @@ impl Snow {
                         };
                         above
                             .iter()
+                            .chain(desktop.iter())
                             .filter(|r| intersects(r, &room))
                             .copied()
                             .collect()
@@ -1823,6 +1834,11 @@ fn classify(hwnd: HWND, own_pid: u32, s: &Screen) -> Option<WindowInfo> {
             radius,
         })
     }
+}
+
+/// The shell's desktop window (wallpaper and icons).
+fn is_desktop_window(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) }.as_bool() && class_name(hwnd) == "Progman"
 }
 
 fn frame_of(hwnd: HWND) -> Option<RECT> {
