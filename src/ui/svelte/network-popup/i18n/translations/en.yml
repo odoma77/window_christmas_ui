@@ -1,0 +1,31 @@
+available: Available networks
+connect: Connect
+connected: Connected to
+connecting: Connecting...
+disconnect: Disconnect
+adapter:
+  connected: Connected
+  copy_ip: Copy IP address
+  no_internet: No internet
+  show_all: Show all adapters
+  show_less: Show less
+  title: Network adapters
+  virtual: Virtual
+forget: Forget
+hidden: Hidden Network
+hotspot:
+  band: Band
+  'off': 'Off'
+  'on': 'On'
+  open_network: Open network
+  password: Password
+  settings: More Hotspot Settings
+  ssid: Network name
+  title: Hotspot
+more: More Network Settings
+no_adapter: No Wi-Fi adapter found
+not_found: No Wi-Fi networks found
+password: Password
+saved: Saved networks
+scanning: Scanning for networks
+secured: Encrypted network

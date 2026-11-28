@@ -1,0 +1,345 @@
+.network-popup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+
+  .network-no-adapter {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--spacing-2xl) var(--spacing-l);
+    color: var(--slu-std-fg-muted-color);
+    font-style: italic;
+    text-align: center;
+  }
+
+  .network-radio-control {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--spacing-xs) var(--spacing-2xs);
+    border-radius: var(--radius-s);
+    background-color: var(--slu-std-bg-light-color);
+    box-shadow: var(--shadow-s);
+
+    .network-radio-label {
+      display: flex;
+      align-items: center;
+      gap: var(--spacing-xs);
+      font-weight: 600;
+    }
+  }
+
+  .network-section {
+    display: flex;
+    flex-direction: column;
+
+    &:not(:last-child) {
+      padding-bottom: var(--spacing-xs);
+      border-bottom: 1px solid var(--slu-std-fg-muted-color);
+    }
+
+    .network-section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+
+      padding-left: var(--spacing-xs);
+      margin-bottom: var(--spacing-xs);
+      font-weight: 600;
+      color: var(--slu-std-fg-secondary-color);
+
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+
+      .network-section-toggle {
+        display: flex;
+        padding: var(--spacing-2xs);
+
+        .slu-icon {
+          transition: transform 0.2s ease;
+        }
+
+        &.expanded .slu-icon {
+          transform: rotate(180deg);
+        }
+      }
+
+      .network-scanning {
+        display: flex;
+        align-items: center;
+        color: var(--slu-std-fg-secondary-color);
+
+        .svg-icon {
+          animation: rotateToTheLeft 1s linear infinite;
+        }
+      }
+    }
+
+    .network-section-entries {
+      display: flex;
+      flex-direction: column;
+      gap: var(--spacing-xs);
+
+      max-height: 300px;
+      overflow-x: visible;
+      overflow-y: auto;
+
+      .wlan-entry {
+        display: flex;
+        flex-direction: column;
+        gap: var(--spacing-xs);
+        padding: var(--spacing-xs);
+        border-radius: var(--radius-s);
+
+        &:hover {
+          background-color: var(--slu-std-ui-hover-overlay);
+        }
+
+        &.wlan-entry-selected {
+          background-color: var(--slu-std-ui-selected-overlay);
+        }
+
+        .wlan-entry-info {
+          display: flex;
+          align-items: center;
+          gap: var(--spacing-xs);
+
+          .svg-icon {
+            height: 20px;
+          }
+
+          .wlan-entry-ssid {
+            flex: 1;
+            font-weight: 500;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .wlan-entry-band {
+            font-weight: 600;
+            color: var(--slu-std-fg-secondary-color);
+            background-color: var(--slu-std-bg-light-color);
+            border-radius: var(--radius-xs);
+            padding: var(--spacing-2xs) var(--spacing-2xs);
+          }
+        }
+
+        .wlan-entry-extra-info {
+          color: var(--slu-std-fg-secondary-color);
+
+          li {
+            display: flex;
+            gap: var(--spacing-xs);
+
+            b {
+              min-width: 90px;
+              color: var(--slu-std-fg-color);
+            }
+          }
+        }
+
+        .wlan-entry-fields {
+          display: flex;
+          flex-direction: column;
+          gap: var(--spacing-xs);
+        }
+
+        .wlan-entry-actions {
+          display: flex;
+          justify-content: flex-end;
+          gap: var(--spacing-xs);
+        }
+      }
+
+      .adapter-entry {
+        display: flex;
+        align-items: center;
+        gap: var(--spacing-xs);
+        padding: var(--spacing-xs);
+        border-radius: var(--radius-s);
+
+        > .slu-icon {
+          height: 20px;
+        }
+
+        .adapter-entry-info {
+          display: flex;
+          flex-direction: column;
+          flex: 1;
+          min-width: 0;
+
+          .adapter-entry-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: var(--spacing-xs);
+            min-width: 0;
+          }
+
+          .adapter-entry-name {
+            font-weight: 500;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+
+          .adapter-entry-details {
+            display: flex;
+            align-items: center;
+            gap: var(--spacing-xs);
+            color: var(--slu-std-fg-secondary-color);
+
+            .adapter-entry-no-access {
+              color: var(--color-yellow-800);
+            }
+
+            .adapter-entry-ip {
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+              user-select: text;
+            }
+
+            .adapter-entry-copy {
+              flex-shrink: 0;
+              padding: var(--spacing-2xs);
+            }
+          }
+        }
+      }
+
+      .network-empty {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 100px;
+        color: var(--slu-std-fg-muted-color);
+        font-style: italic;
+      }
+    }
+  }
+
+  .network-footer {
+    > button {
+      font-weight: 600;
+    }
+  }
+
+  .hotspot-entry {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+
+    padding: var(--spacing-xs) var(--spacing-xs);
+    border-radius: var(--radius-s);
+
+    &:hover {
+      background-color: var(--slu-std-ui-hover-overlay);
+    }
+
+    .hotspot-entry-label {
+      flex: 1;
+      font-weight: 500;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hotspot-entry-status {
+      font-weight: 600;
+      color: var(--slu-std-fg-muted-color);
+
+      &.hotspot-entry-status-on {
+        color: var(--slu-std-fg-color);
+      }
+    }
+  }
+}
+
+.hotspot-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+
+  .hotspot-view-header {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+
+    .hotspot-view-title {
+      flex: 1;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .hotspot-qr {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--spacing-s);
+    border-radius: var(--radius-m);
+    background-color: var(--color-fixed-gray-25); // QR codes need a light background in any scheme
+
+    img {
+      width: 176px;
+      height: 176px;
+    }
+  }
+
+  .hotspot-info {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-xs);
+    border-radius: var(--radius-m);
+    background-color: var(--slu-std-bg-light-color);
+    box-shadow: var(--shadow-s);
+
+    .hotspot-info-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--spacing-xs);
+
+      .hotspot-info-label {
+        font-weight: 600;
+        color: var(--slu-std-fg-secondary-color);
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+
+      .hotspot-info-value {
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .hotspot-info-password {
+        display: flex;
+        align-items: center;
+        gap: var(--spacing-2xs);
+      }
+    }
+  }
+
+  .hotspot-footer {
+    > button {
+      font-weight: 600;
+    }
+  }
+}
+
+@keyframes rotateToTheLeft {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
