@@ -81,6 +81,15 @@ Prototype and measurements: `..\glass-dock-proto` (`RESULTS.md`).
   `src/ui/svelte/fancy-toolbar/state/settings.svelte.ts`), so desktop icons and the native widgets sit lower; the
   widgets follow the work area.
 - The original `state.yml` was backed up in the session scratchpad (`toolbar-backup`), which a reboot may clear.
+- Maximized windows covering the top bar (user report 2026-11-28, Premiere and every other app): Explorer had crashed
+  (21:58, executing code in an unloaded module, like the 2026-11-26 crash in `sluhk.dll_unloaded`) and restarted. The
+  shell forgets every app bar when it restarts, so the work area was the whole screen again, and Seelen never registered
+  the toolbar again (`REGISTERED_BARS` still listed it). Now an "App Bar Guard" thread keeps a hidden top-level window
+  that listens for `TaskbarCreated` and registers the known app bars again with their last areas (`start_app_bar_guard`
+  in `widgets/webview/windows.rs`). Checked by removing the toolbar's app bar from outside (work area back to the whole
+  screen) and broadcasting `TaskbarCreated`: the work area came back at once. The native dock's own app bar (hide mode
+  `Never` only) is not covered. The Explorer crash itself (likely the tray hook DLL unloaded while Explorer still calls
+  into it, after Seelen quits) is upstream code and still open.
 
 ## Installed build (2026-11-26)
 

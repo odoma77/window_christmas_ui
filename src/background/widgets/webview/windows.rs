@@ -1,4 +1,7 @@
-use std::sync::LazyLock;
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicU32, Ordering},
+};
 
 use seelen_core::{
     Rect,
@@ -6,12 +9,21 @@ use seelen_core::{
 };
 use slu_utils::windows::AppBarData;
 use tauri::Manager;
-use windows::Win32::{
-    Foundation::{HWND, RECT},
-    Graphics::Gdi::{
-        RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Graphics::Gdi::{
+            RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+            GW_HWNDNEXT, GetMessageW, GetTopWindow, GetWindow, MSG, MSGFLT_ALLOW, RegisterClassW,
+            RegisterWindowMessageW, SWP_ASYNCWINDOWPOS, WINDOW_EX_STYLE, WNDCLASSW,
+            WS_EX_TOOLWINDOW, WS_POPUP,
+        },
     },
-    UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow, SWP_ASYNCWINDOWPOS},
+    core::w,
 };
 
 use crate::{
@@ -21,15 +33,18 @@ use crate::{
         hook::{HookManager, WindowEvent},
         window::Window,
     },
-    utils::lock_free::TracedMutex,
+    utils::{lock_free::TracedMutex, spawn_named_thread},
     windows_api::WindowsApi,
 };
 
 const WINUI_WINDOW_CLASS: &str = "WinUIDesktopWin32WindowClass";
 
-/// Windows already registered as app bars (`ABM_NEW`), to avoid registering them twice.
-static REGISTERED_BARS: LazyLock<TracedMutex<Vec<isize>>> =
+/// Windows registered as app bars (`ABM_NEW`) and the area each reserves: to avoid registering
+/// them twice, and to register them again when the shell restarts.
+static REGISTERED_BARS: LazyLock<TracedMutex<Vec<RegisteredBar>>> =
     LazyLock::new(|| TracedMutex::new(Vec::new()));
+/// The `TaskbarCreated` message, broadcast by the shell when it (re)starts.
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
 /// Workaround for microsoft/microsoft-ui-xaml#9990 (Seelen UI #2020).
 ///
@@ -134,17 +149,22 @@ pub fn register_app_bar(
     rect: &Rect,
     edge: AppBarEdge,
 ) -> Result<()> {
-    let app_bar = AppBarData::from_handle(hwnd(webview)?)
-        .with_rect(to_win32_rect(rect))
-        .with_edge(to_native_edge(edge));
+    let bar = RegisteredBar {
+        hwnd: hwnd(webview)?.0 as isize,
+        rect: to_win32_rect(rect),
+        edge: to_native_edge(edge),
+    };
+    let app_bar = bar.data();
 
-    let addr = app_bar.hwnd().0 as isize;
     let mut registered = REGISTERED_BARS.lock();
-    if !registered.contains(&addr) {
-        if !app_bar.register() {
-            return Err("Failed to register App Bar".into());
+    match registered.iter_mut().find(|known| known.hwnd == bar.hwnd) {
+        Some(known) => *known = bar,
+        None => {
+            if !app_bar.register() {
+                return Err("Failed to register App Bar".into());
+            }
+            registered.push(bar);
         }
-        registered.push(addr);
     }
     app_bar.set_pos();
     Ok(())
@@ -155,8 +175,105 @@ pub fn unregister_app_bar(webview: &tauri::WebviewWindow) -> Result<()> {
     let addr = app_bar.hwnd().0 as isize;
     let mut registered = REGISTERED_BARS.lock();
     app_bar.remove();
-    registered.retain(|x| *x != addr);
+    registered.retain(|bar| bar.hwnd != addr);
     Ok(())
+}
+
+/// The shell forgets every app bar when it restarts (e.g. after an Explorer crash): the work
+/// area then covers the whole screen and maximized windows go under the toolbar. This listens
+/// for `TaskbarCreated` on a hidden top-level window (message-only windows don't get broadcasts)
+/// and registers the known app bars again.
+pub fn start_app_bar_guard() {
+    spawn_named_thread("App Bar Guard", || {
+        if let Err(err) = run_app_bar_guard() {
+            log::error!("App bar guard stopped: {err:?}");
+        }
+    });
+}
+
+fn run_app_bar_guard() -> Result<()> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class = w!("SeelenAppBarGuard");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(app_bar_guard_proc),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let message = RegisterWindowMessageW(w!("TaskbarCreated"));
+        TASKBAR_CREATED.store(message, Ordering::Release);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
+            class,
+            w!("Seelen App Bar Guard"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+        // let the broadcast through when we run elevated and Explorer doesn't
+        ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, None).log_error();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+extern "system" fn app_bar_guard_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let taskbar_created = TASKBAR_CREATED.load(Ordering::Acquire);
+    if taskbar_created != 0 && msg == taskbar_created {
+        restore_app_bars();
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Registers the known app bars again and reserves their areas. A bar the shell still knows
+/// (e.g. a `TaskbarCreated` sent by another app) just gets its area again.
+fn restore_app_bars() {
+    // copied out: the shell calls below must not run under the lock
+    let bars = REGISTERED_BARS.lock().clone();
+    if bars.is_empty() {
+        return;
+    }
+    log::info!(
+        "Shell restarted: reserving the area of {} app bar(s) again",
+        bars.len()
+    );
+    for bar in bars {
+        let app_bar = bar.data();
+        app_bar.register();
+        app_bar.set_pos();
+    }
+}
+
+/// An app bar we registered: its window and the area it reserves.
+#[derive(Debug, Clone, Copy)]
+struct RegisteredBar {
+    hwnd: isize,
+    rect: RECT,
+    edge: slu_utils::windows::AppBarEdge,
+}
+
+impl RegisteredBar {
+    fn data(&self) -> AppBarData {
+        AppBarData::from_handle(HWND(self.hwnd as *mut core::ffi::c_void))
+            .with_rect(self.rect)
+            .with_edge(self.edge)
+    }
 }
 
 /// Makes the webview render 1 CSS px = 1 physical px (`devicePixelRatio` = 1) on every monitor.

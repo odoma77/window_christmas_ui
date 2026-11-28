@@ -136,6 +136,7 @@ impl WidgetWebview {
 /// losing their topmost effect because of third-party apps).
 pub fn start_z_order_guard() {
     imp::start_topmost_guard();
+    imp::start_app_bar_guard();
 }
 
 /// Native window of a webview, to use the generic window operations on it.
