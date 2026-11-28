@@ -28,8 +28,16 @@ only; all drawings are our own). Winter wallpapers from that app are out of scop
   everything and cut every pile and body away. A layered see-through window (per-pixel alpha, color key or partial
   opacity) covering the whole screen now neither hides snow nor counts as fullscreen (`is_see_through`). Confirmed by
   the user in an oCam recording 2026-11-27 (Final build installed 21:21).
-- Falling flakes cost no CPU: one sprite per flake with compositor animations (`Offset.Y` fall, `Offset.X` sway) looping
-  forever; DWM moves them. Light/Normal/Heavy = 90/220/480 flakes.
+- Falling flakes in recordings (user report 2026-11-28, oCam): the snow stuttered in recordings because oCam dropped
+  frames (30 fps set, 22-23 fps recorded, a third of the frames late). Measured on the user's PC (screen drawn by the
+  Radeon 610M iGPU, 2560x1600 at 60 Hz) with oCam recording: DWM used 75-85 % of a core and 54-63 % GPU with Heavy snow,
+  18 % / 32 % with Light, 1 % with the snow off. The cost grew with the number of flakes (one sprite and two animations
+  each); the glass cards made no difference. Since then the flakes are drawn in 4 depth layers (`flakes.rs`): one
+  picture per layer, stacked twice and scrolled down by its own height forever, swaying sideways as a whole. Same sizes,
+  opacities and speeds; flakes of a layer now sway together. Result with Heavy snow and the desktop fully visible: 30
+  fps, no late frames, DWM 8-10 % CPU / 11 % GPU (Test build, 2026-11-28).
+- Falling flakes cost no CPU: compositor animations looping forever; DWM moves them (first one sprite per flake, now 4
+  layer pictures, see above). Light/Normal/Heavy = 90/220/480 flakes.
 - Piles are not collisions of the drawn flakes: each surface (window top edge, dock top) grows by random small lumps at
   a rate set by the amount, capped, tapered at the ends. One sprite + D2D drawing surface per pile, redrawn only when it
   grew or what covers it changed; moved with `SetOffset` when its window moves (WinEvent hooks on the snow thread, low

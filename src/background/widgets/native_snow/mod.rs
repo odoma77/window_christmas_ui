@@ -3,6 +3,7 @@
 //! opens the menu (pause, amount, piles on windows, clear, quit). Enabled with `snow.enabled`;
 //! see `NATIVE_SNOW_PLAN.md`.
 
+pub mod flakes;
 pub mod pile;
 pub mod snowman;
 pub mod texture;

@@ -26,7 +26,7 @@ use windows::{
                     D2D_RECT_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
                     D2D1_GRADIENT_STOP,
                 },
-                D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+                D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
                 D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PRIMITIVE_BLEND_COPY,
                 D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_QUADRATIC_BEZIER_SEGMENT,
                 D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, ID2D1DeviceContext, ID2D1GeometrySink,
@@ -64,7 +64,7 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 use super::{
-    DOCK_PILE_DIP, LUMP_DIP, Snowfall, WINDOW_PILE_DIP, grain_dip,
+    DOCK_PILE_DIP, LUMP_DIP, Snowfall, WINDOW_PILE_DIP, flakes, grain_dip,
     pile::{Chunk, Pile, Rng, corner_drop, shed_fraction},
     snowflake_pixels,
     texture::{Drip, Texture},
@@ -755,7 +755,8 @@ impl Snow {
 
     // ------------------------------ flakes ------------------------------
 
-    /// One sprite per flake, falling and swaying forever on the compositor.
+    /// The flakes in a few depth layers (see `flakes.rs`): each layer is one picture, stacked
+    /// twice and scrolled down by its own height forever, swaying sideways as a whole.
     fn build_flakes(&mut self) -> Result<()> {
         let children = self.flakes_layer.Children()?;
         children.RemoveAll()?;
@@ -764,48 +765,49 @@ impl Snow {
         }
         let c = &self.compositor;
         let s = self.screen;
+        let count = Snowfall::of(self.settings.amount).flakes;
+        let layers = flakes::plan(count, s.width(), s.height(), s.scale, &mut self.rng);
+        // wider than the screen by the largest sway on both sides, so no edge ever shows
+        let margin = s.px(flakes::MAX_SWAY_DIP).ceil() + 1.0;
+        let (width, tile) = ((s.width() + 2.0 * margin).ceil(), s.height().ceil());
         let linear = c.CreateLinearEasingFunction()?;
         let sway_ease = c.CreateCubicBezierEasingFunction(
             Vector2 { X: 0.45, Y: 0.0 },
             Vector2 { X: 0.55, Y: 1.0 },
         )?;
-        let count = Snowfall::of(self.settings.amount).flakes;
-        for _ in 0..count {
-            let size_dip = grain_dip(self.rng.unit());
-            let size = s.px(size_dip);
-            let speed = s.px(35.0 + 16.0 * size_dip + self.rng.range(0.0, 20.0));
-            let fall_s = (s.height() + 2.0 * size) / speed;
-            let x = self.rng.range(0.0, s.width());
-
-            let sprite = c.CreateSpriteVisual()?;
-            sprite.SetSize(Vector2 { X: size, Y: size })?;
-            sprite.SetBrush(&self.flake_brush)?;
-            sprite.SetOpacity((0.5 + 0.12 * size_dip).min(0.95))?;
-            sprite.SetOffset(Vector3 {
-                X: x,
-                Y: -size,
-                Z: 0.0,
+        for layer in layers.iter().filter(|l| !l.flakes.is_empty()) {
+            let picture = play::paint(&self.graphics, c, (width, tile), |dc, o| {
+                draw_flakes(dc, o, margin, (width, tile), &layer.flakes)
             })?;
+            let sheet = c.CreateContainerVisual()?;
+            for top in [0.0, -tile] {
+                let sprite = c.CreateSpriteVisual()?;
+                sprite.SetBrush(&picture)?;
+                sprite.SetSize(Vector2 { X: width, Y: tile })?;
+                sprite.SetOffset(Vector3 {
+                    X: -margin,
+                    Y: top,
+                    Z: 0.0,
+                })?;
+                sheet.Children()?.InsertAtTop(&sprite)?;
+            }
 
             let fall = c.CreateScalarKeyFrameAnimation()?;
-            fall.InsertKeyFrameWithEasingFunction(0.0, -size, &linear)?;
-            fall.InsertKeyFrameWithEasingFunction(1.0, s.height() + size, &linear)?;
-            fall.SetDuration(seconds(fall_s))?;
+            fall.InsertKeyFrameWithEasingFunction(0.0, 0.0, &linear)?;
+            fall.InsertKeyFrameWithEasingFunction(1.0, tile, &linear)?;
+            fall.SetDuration(seconds(tile / layer.speed))?;
             fall.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-            // start somewhere in the first fall so the screen fills from the top at once
-            fall.SetDelayTime(seconds(self.rng.range(0.0, fall_s)))?;
-            sprite.StartAnimation(&HSTRING::from("Offset.Y"), &fall)?;
+            sheet.StartAnimation(&HSTRING::from("Offset.Y"), &fall)?;
 
-            let amplitude = s.px(self.rng.range(6.0, 24.0));
             let sway = c.CreateScalarKeyFrameAnimation()?;
-            sway.InsertKeyFrame(0.0, x)?;
-            sway.InsertKeyFrameWithEasingFunction(0.5, x + amplitude, &sway_ease)?;
-            sway.InsertKeyFrameWithEasingFunction(1.0, x, &sway_ease)?;
-            sway.SetDuration(seconds(self.rng.range(2.5, 6.0)))?;
+            sway.InsertKeyFrame(0.0, 0.0)?;
+            sway.InsertKeyFrameWithEasingFunction(0.5, layer.sway, &sway_ease)?;
+            sway.InsertKeyFrameWithEasingFunction(1.0, 0.0, &sway_ease)?;
+            sway.SetDuration(seconds(layer.sway_s))?;
             sway.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-            sprite.StartAnimation(&HSTRING::from("Offset.X"), &sway)?;
+            sheet.StartAnimation(&HSTRING::from("Offset.X"), &sway)?;
 
-            children.InsertAtTop(&sprite)?;
+            children.InsertAtTop(&sheet)?;
         }
         Ok(())
     }
@@ -2386,6 +2388,86 @@ fn dot_brush(
         result?;
     }
     Ok(c.CreateSurfaceBrushWithSurface(&surface)?)
+}
+
+/// Draws a layer's flakes into its picture (`width` x `tile` px at `o`): the same soft dot as
+/// `dot_brush(DotLook::Flake)`, at each flake's size and opacity, shifted right by `margin` (the
+/// sway room) and wrapped over the top and bottom edges so the picture repeats without a seam.
+fn draw_flakes(
+    dc: &ID2D1DeviceContext,
+    o: Vector2,
+    margin: f32,
+    (width, tile): (f32, f32),
+    flakes: &[flakes::Flake],
+) -> Result<()> {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: color(1.0, 1.0, 1.0, 1.0),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.5,
+            color: color(1.0, 1.0, 1.0, 0.85),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: color(1.0, 1.0, 1.0, 0.0),
+        },
+    ];
+    unsafe {
+        let rt: &ID2D1RenderTarget = dc;
+        let collection =
+            rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+        let brush = rt.CreateRadialGradientBrush(
+            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: o,
+                gradientOriginOffset: Vector2 { X: 0.0, Y: 0.0 },
+                radiusX: 1.0,
+                radiusY: 1.0,
+            },
+            None,
+            &collection,
+        )?;
+        // the picture sits in an atlas: never draw outside it
+        dc.PushAxisAlignedClip(
+            &D2D_RECT_F {
+                left: o.X,
+                top: o.Y,
+                right: o.X + width,
+                bottom: o.Y + tile,
+            },
+            D2D1_ANTIALIAS_MODE_ALIASED,
+        );
+        for flake in flakes {
+            let radius = flake.size / 2.0;
+            // the dot's highlight sits up and left of its middle (3 px of 32)
+            let highlight = -flake.size * 3.0 / 32.0;
+            brush.SetOpacity(flake.opacity);
+            brush.SetRadiusX(radius);
+            brush.SetRadiusY(radius);
+            brush.SetGradientOriginOffset(Vector2 {
+                X: highlight,
+                Y: highlight,
+            });
+            for y in flakes::copies(flake.y, radius, tile) {
+                let center = Vector2 {
+                    X: o.X + margin + flake.x,
+                    Y: o.Y + y,
+                };
+                brush.SetCenter(center);
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: center,
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &brush,
+                );
+            }
+        }
+        dc.PopAxisAlignedClip();
+    }
+    Ok(())
 }
 
 /// The tray icon: a white snowflake, `size` px.
