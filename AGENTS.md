@@ -2,6 +2,10 @@
 
 Guidance for AI agents working in this repository.
 
+> **This repository is window_christmas_ui, an unofficial fork of Seelen UI.** If the user asks you to install, update
+> or remove it on their PC, follow [AI_SETUP.md](AI_SETUP.md) instead of the development rules below (installing needs a
+> release build). The fork's own widgets are described in `NATIVE_*_PLAN.md`.
+
 Seelen UI is a customizable Windows desktop environment built with:
 
 - Rust + Tauri (backend)

@@ -6,11 +6,32 @@ supported by the Seelen UI project. The original README follows below the line.
 Seelen UI의 **비공식 포크**입니다(AGPL-3.0). Seelen UI 프로젝트와 관계가 없고, 원본 프로젝트의 지원도 받지 않습니다.
 원본 README는 아래 구분선 다음에 그대로 있습니다.
 
+## AI로 쉽게 설치하기 / Install with an AI agent
+
+설치 파일은 없고 내 PC에서 빌드해야 합니다. Claude Code나 Codex 같은 AI 코딩 도구에게 맡기면 문장 하나로 끝납니다.
+
+1. Windows 11 PC에서 PowerShell을 열고(WSL 아님) 빈 폴더로 이동한 뒤, `claude`(Claude Code) 또는 `codex`(Codex)를
+   실행합니다.
+2. 아래 문장을 붙여 넣습니다.
+
+```text
+https://github.com/odoma77/window_christmas_ui 저장소를 이 폴더에 받은 다음, 그 안의 AI_SETUP.md를 읽고 순서대로 따라서 내 PC에 설치해 줘. 단계마다 무엇을 하는지 먼저 쉽게 설명하고, 프로그램 설치, 관리자 권한이 필요한 작업, 설정 변경, 삭제는 꼭 내 허락을 받고 진행해.
+```
+
+3. AI가 묻는 것에 답합니다. 관리자 권한 창(`slu-service.exe`)이 뜨면 "예"를 누릅니다. 처음 설치는 1~2시간 걸리고, 여유
+   디스크 30 GB가 필요합니다.
+
+AI가 따라 하는 작업 지침서는 **[AI_SETUP.md](AI_SETUP.md)**입니다.
+
+There is no installer; the fork is built on your PC. Open Claude Code or Codex in PowerShell (not WSL) in an empty
+folder and ask it to clone this repository and follow [AI_SETUP.md](AI_SETUP.md), asking you before installing software,
+using administrator rights, changing settings or deleting anything.
+
 ## 추가한 기능 / What this fork adds
 
-모든 기능은 **기본으로 꺼져 있습니다.** 설정 앱의 Dock(Seelenweg) 페이지에서 켜세요. 모든 기능은 Windows 컴포지션 API를
-직접 쓰는 네이티브 창으로 그립니다(웹뷰를 쓰지 않음). All features are **off by default** and are turned on from the
-settings app's Dock (Seelenweg) page. They are native Windows.UI.Composition windows, not webviews.
+모든 기능은 **기본으로 꺼져 있습니다.** 설정 앱의 도크/작업 표시줄(Dock/Taskbar) 페이지에서 켜세요. 모든 기능은 Windows
+컴포지션 API를 직접 쓰는 네이티브 창으로 그립니다(웹뷰를 쓰지 않음). All features are **off by default** and are turned
+on from the settings app's Dock/Taskbar page. They are native Windows.UI.Composition windows, not webviews.
 
 | 기능 / Feature                        | 설명 / Description                                                                                                                                                                       | 설계 문서 / Notes                              |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
@@ -55,30 +76,31 @@ settings app's Dock (Seelenweg) page. They are native Windows.UI.Composition win
 
 ## 빌드와 설치 / Build and install
 
-필요한 것: Windows 11, Node.js(npm), [Deno](https://deno.com), Rust `nightly-2026-05-22`(`rust-toolchain.toml`에
-지정되어 있어 rustup이 알아서 받습니다). Needs Windows 11, Node.js (npm), Deno, and Rust `nightly-2026-05-22` (pinned in
-`rust-toolchain.toml`).
+필요한 것: Windows 11(x64), Git, Node.js 24+, [Deno](https://deno.com) 2.x, Rust(rustup, 버전은 `rust-toolchain.toml`에
+고정), Visual Studio 2022 Build Tools(C++), 여유 디스크 30 GB. 자세한 설치 명령은 [AI_SETUP.md](AI_SETUP.md)에 있습니다.
+Needs Windows 11 (x64), Git, Node.js 24+, Deno 2.x, Rust via rustup (pinned in `rust-toolchain.toml`), Visual Studio
+2022 Build Tools (C++) and 30 GB of free disk; commands in [AI_SETUP.md](AI_SETUP.md).
 
 ```powershell
 npm install
-npx tauri build --no-bundle
-cargo build --release -p sluhk
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\local-fork-build.ps1 -Mode Final
 ```
 
-처음 설치할 때 / First install:
+스크립트가 하는 일은 다음과 같습니다.
 
-1. `target\release`에서 다음 파일과 폴더를 `%LOCALAPPDATA%\Programs\SeelenUI-fork`로 복사합니다: `seelen-ui.exe`,
-   `slu-service.exe`, `slu.exe`, `sluhk.dll`, `SHA256SUMS`, `SHA256SUMS.sig`, `static\`. Copy these from
-   `target\release` into `%LOCALAPPDATA%\Programs\SeelenUI-fork`.
-2. 복사한 `slu-service.exe`를 **관리자 권한으로 한 번** 실행합니다. 로그온할 때 앱을 띄우는 시작 작업이 이 위치로
-   등록됩니다. Run the copied `slu-service.exe` once as administrator; it registers the logon task to itself.
+- 앱과 트레이 훅 DLL을 빌드합니다.
+- `%LOCALAPPDATA%\Programs\SeelenUI-fork`에 설치합니다.
+- 로그온 시작 작업이 없거나 다른 Seelen을 가리키면 이 설치로 등록합니다. 이때 관리자 권한 창이 한 번 뜹니다.
+- 앱을 시작합니다.
 
-업데이트 / Updating:
+The script builds the app and the tray hook DLL, installs into `%LOCALAPPDATA%\Programs\SeelenUI-fork`, points the logon
+task at it (one UAC prompt the first time) and starts it.
 
-- `scripts\local-fork-build.ps1 -Mode Final`: 다시 빌드하고, 실행 중인 앱을 끈 뒤, 파일을 복사하고, 다시 시작합니다.
-  Rebuilds, stops the running app, copies the files and starts it again.
+- 업데이트 / Update: `git pull`, `npm install`, then the same command.
+- `-SkipBuild`: 마지막 빌드를 다시 설치합니다. Reinstall the last build.
 - `-Mode Test`: 최적화를 줄인 빠른 빌드입니다. 수정한 것을 시험해 볼 때 씁니다. A faster, less optimized build for
   trying changes.
+- 삭제 / Uninstall: [AI_SETUP.md](AI_SETUP.md#uninstall-ask-first-explain-each-part).
 
 ---
 <h1 align="center">
