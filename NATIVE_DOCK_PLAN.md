@@ -88,8 +88,32 @@ Prototype and measurements: `..\glass-dock-proto` (`RESULTS.md`).
   that listens for `TaskbarCreated` and registers the known app bars again with their last areas (`start_app_bar_guard`
   in `widgets/webview/windows.rs`). Checked by removing the toolbar's app bar from outside (work area back to the whole
   screen) and broadcasting `TaskbarCreated`: the work area came back at once. The native dock's own app bar (hide mode
-  `Never` only) is not covered. The Explorer crash itself (likely the tray hook DLL unloaded while Explorer still calls
-  into it, after Seelen quits) is upstream code and still open.
+  `Never` only) is not covered. The Explorer crash itself: see the next section.
+
+## Explorer crashes after Seelen restarts (2026-11-28, fixed)
+
+- Explorer crashed 2026-11-26 17:07 and 2026-11-28 21:58 (access violation, execute, in unloaded code). Both dumps
+  (`%LOCALAPPDATA%\CrashDumps\explorer.exe.*.dmp`, read with a small minidump parser and dbghelp + `sluhk.pdb`): the
+  crashing thread ran in an unloaded copy of `sluhk.dll`, the tray hook DLL Seelen loads into Explorer. The 11-28 dump
+  had 5 threads in sluhk code (3 in the first unloaded copy, 1 in the second, 1 in the loaded one); the loaded one was
+  `interprocess::os::windows::linger_pool::persistent_thread_main`.
+- Cause: the hook sent its notifications with `AppIpc::send_sync`, i.e. the `interprocess` named-pipe client with a
+  per-call watchdog thread (`with_io_timeout`). When a send times out (Seelen quitting or restarting), the stream is
+  left unflushed and `interprocess` hands it to its linger pool, a thread that lives forever, inside Explorer. Seelen
+  quits, the hook is removed, Explorer unloads the DLL, the thread stays; when it wakes up, Explorer crashes. Every
+  Seelen restart could plant one.
+- Fix: the hook DLL now does the exchange itself (`pipe_exchange` in `src/hook_dll/src/lib.rs`): `CreateFileW` on the
+  app's pipe, overlapped `WriteFile` / `ReadFile` up to the end-of-transmission byte, `WaitForSingleObject` with the
+  same 3 s deadline, `CancelIoEx` on timeout. No threads are created in Explorer. Checked: 107 tray events reached
+  Seelen in the first 2 minutes, and a live dump of Explorer afterwards showed no thread in the loaded `sluhk.dll` (only
+  the 2 left by the previous copies, which need one Explorer restart to go). After that restart (2026-11-29): no sluhk
+  copy left in Explorer; quitting Seelen with the hook loaded and busy left the unloaded copy with 0 threads.
+- Found on that restart: the tray hook is installed on the thread of `Shell_TrayWnd` only once, at start, so it died
+  with Explorer and was never installed again (same upstream): the tray stopped getting new icons until Seelen
+  restarted. Now `TrayHookLoader` keeps the DLL loaded and `rehook`s when a new `Shell_TrayWnd` is created (hook manager
+  `Created` event), before Explorer broadcasts `TaskbarCreated`; 3 s later it asks the apps for their icons again in
+  case the broadcast came first. A second `Created` for the same window and thread does nothing, so Seelen's own
+  `TaskbarCreated` broadcast can't loop.
 
 ## Installed build (2026-11-26)
 

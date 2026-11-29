@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use windows::{
     Win32::{
@@ -13,9 +16,13 @@ use windows_core::Owned;
 use crate::{
     error::{Result, ResultLogExt},
     system_modules::system_tray::application::windows::util::Util,
-    utils::constants::SEELEN_COMMON,
+    utils::{constants::SEELEN_COMMON, lock_free::TracedMutex},
     windows_api::WindowsApi,
 };
+
+/// Wait after hooking a new taskbar before asking the apps for their icons again, so the new
+/// tray is ready to take them.
+const REFRESH_AFTER_REHOOK: Duration = Duration::from_secs(3);
 
 // ============================================================================
 // DLL Function Types
@@ -35,8 +42,9 @@ unsafe impl Sync for TrayHookLoader {}
 
 pub struct TrayHookLoader {
     // Drop order matches declaration order: hook is uninstalled before DLL is freed
-    _hook_handle: Option<Owned<HHOOK>>,
-    _dll_handle: Option<Owned<HMODULE>>,
+    hook: TracedMutex<Option<InstalledHook>>,
+    call_wnd_proc: GetMsgProcFn,
+    dll_handle: Owned<HMODULE>,
 }
 
 impl TrayHookLoader {
@@ -45,31 +53,70 @@ impl TrayHookLoader {
     pub fn new() -> Result<Self> {
         let dll_path = Self::get_dll_path()?;
         let dll_handle = Self::load_dll(&dll_path)?;
-        let call_msg_proc = Self::get_proc_address::<GetMsgProcFn>(*dll_handle, "CallWndProc")?;
-
-        let shell_tray = WindowsApi::find_window(None, None, None, Some("Shell_TrayWnd"))?;
-        let (_pid, thread_id) = WindowsApi::window_thread_process_id(shell_tray);
-        Self::log_taskband_info(shell_tray, thread_id);
-
-        let hook_handle = unsafe {
-            SetWindowsHookExW(
-                WH_CALLWNDPROC,
-                Some(call_msg_proc),
-                Some((*dll_handle).into()),
-                thread_id, // 0 = global hook for all threads
-            )
-            .map_err(|e| format!("Failed to install hook: {:?}", e))?
+        let call_wnd_proc = Self::get_proc_address::<GetMsgProcFn>(*dll_handle, "CallWndProc")?;
+        let loader = Self {
+            hook: TracedMutex::new(None),
+            call_wnd_proc,
+            dll_handle,
         };
 
+        let shell_tray = WindowsApi::find_window(None, None, None, Some("Shell_TrayWnd"))?;
+        loader.hook_tray_window(shell_tray)?;
         log::info!("Tray hook DLL loaded and installed successfully");
 
         Util::refresh_tray_icons().log_error();
         Util::refresh_taskbar_buttons().log_error();
+        Ok(loader)
+    }
 
-        Ok(Self {
-            _hook_handle: Some(unsafe { Owned::new(hook_handle) }),
-            _dll_handle: Some(dll_handle),
-        })
+    /// Moves the hook to a new `Shell_TrayWnd`. The hook lives on the thread of the tray window,
+    /// so it dies with Explorer: once the shell restarts, nothing would reach us anymore.
+    ///
+    /// Called when the window is created, before Explorer broadcasts `TaskbarCreated`, so the
+    /// icons the apps add again are seen. The icons are asked again a bit later anyway, in case
+    /// the broadcast came first. Does nothing if the window is already the hooked one.
+    pub fn rehook(&self, shell_tray: HWND) {
+        match self.hook_tray_window(shell_tray) {
+            Ok(true) => {
+                log::info!("Shell restarted: tray hook installed on the new taskbar");
+                std::thread::sleep(REFRESH_AFTER_REHOOK);
+                Util::refresh_tray_icons().log_error();
+            }
+            Ok(false) => {}
+            Err(err) => log::error!("Failed to hook the new taskbar: {err:?}"),
+        }
+    }
+
+    /// Installs the hook on the thread of `shell_tray`, replacing the previous one. Returns
+    /// false when that window was already hooked.
+    fn hook_tray_window(&self, shell_tray: HWND) -> Result<bool> {
+        let (_pid, thread_id) = WindowsApi::window_thread_process_id(shell_tray);
+        let window = shell_tray.0 as isize;
+        let mut hook = self.hook.lock();
+        if hook
+            .as_ref()
+            .is_some_and(|h| h.window == window && h.thread_id == thread_id)
+        {
+            return Ok(false);
+        }
+
+        Self::log_taskband_info(shell_tray, thread_id);
+        let handle = unsafe {
+            SetWindowsHookExW(
+                WH_CALLWNDPROC,
+                Some(self.call_wnd_proc),
+                Some((*self.dll_handle).into()),
+                thread_id, // 0 = global hook for all threads
+            )
+            .map_err(|e| format!("Failed to install hook: {:?}", e))?
+        };
+        // the old hook is removed here (its thread is usually gone already)
+        *hook = Some(InstalledHook {
+            _handle: unsafe { Owned::new(handle) },
+            window,
+            thread_id,
+        });
+        Ok(true)
     }
 
     /// Diagnostic: the hook is only installed on the `Shell_TrayWnd` thread, so `ITaskbarList3`
@@ -156,7 +203,15 @@ impl TrayHookLoader {
 impl Drop for TrayHookLoader {
     fn drop(&mut self) {
         // Owned<HHOOK> calls UnhookWindowsHookEx, Owned<HMODULE> calls FreeLibrary automatically.
-        // Fields drop in declaration order: hook_handle first, then _dll_handle.
+        // Fields drop in declaration order: hook first, then dll_handle.
         log::info!("Tray hook unloaded");
     }
+}
+
+/// The hook installed on the thread of a `Shell_TrayWnd`.
+struct InstalledHook {
+    _handle: Owned<HHOOK>,
+    /// Address of the hooked `Shell_TrayWnd`.
+    window: isize,
+    thread_id: u32,
 }

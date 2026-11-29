@@ -9,6 +9,7 @@ use std::{
 
 use seelen_core::system_state::{SysTrayIcon, SystrayIconAction, WindowHandle};
 use slu_ipc::messages::{IconEventData, Win32TrayEvent};
+use windows::Win32::Foundation::HWND;
 use winreg::{
     RegKey, RegValue,
     enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY},
@@ -16,9 +17,12 @@ use winreg::{
 
 use crate::{
     error::Result,
-    platform::hook::{HookManager, WindowEvent},
+    platform::{
+        hook::{HookManager, WindowEvent},
+        window::WindowsWindowExt,
+    },
     system_modules::system_tray::domain::{SystemTrayEvent, SystemTraySystem},
-    utils::lock_free::SyncHashMap,
+    utils::{lock_free::SyncHashMap, spawn_named_thread},
     windows_api::WindowsApi,
 };
 
@@ -29,7 +33,7 @@ type EventCallback = Box<dyn Fn(SystemTrayEvent) + Send + Sync>;
 pub struct WindowsSystemTray {
     state: Arc<TrayState>,
     /// Injects the hook reporting the icons to the service. Dropping it removes the hook.
-    _loader: Option<TrayHookLoader>,
+    _loader: Option<Arc<TrayHookLoader>>,
 }
 
 impl SystemTraySystem for WindowsSystemTray {
@@ -62,7 +66,19 @@ impl SystemTraySystem for WindowsSystemTray {
         });
 
         log::trace!("Creating system tray hook loader");
-        self._loader = Some(TrayHookLoader::new()?);
+        let loader = Arc::new(TrayHookLoader::new()?);
+        self._loader = Some(loader.clone());
+
+        // The hook dies with Explorer: hook the taskbar of the restarted shell.
+        HookManager::subscribe(move |(event, window)| {
+            if event == WindowEvent::Created && window.class() == "Shell_TrayWnd" {
+                let loader = loader.clone();
+                let shell_tray = window.hwnd().0 as isize;
+                spawn_named_thread("Tray Rehook", move || {
+                    loader.rehook(HWND(shell_tray as _));
+                });
+            }
+        });
         Ok(())
     }
 
