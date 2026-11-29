@@ -1,10 +1,24 @@
+use std::time::{Duration, Instant};
+
 use slu_ipc::{
-    AppIpc,
+    AppIpc, IPC,
+    common::{END_OF_TRANSMISSION_BLOCK, IPC_TIMEOUT},
     messages::{AppMessage, IconEventData, Win32TaskbarButtonEvent, Win32TrayEvent},
 };
 use windows::Win32::{
-    Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
-    System::DataExchange::COPYDATASTRUCT,
+    Foundation::{
+        ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, LPARAM,
+        LRESULT, WAIT_OBJECT_0, WPARAM,
+    },
+    Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, ReadFile, WriteFile,
+    },
+    System::{
+        DataExchange::COPYDATASTRUCT,
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+        Pipes::WaitNamedPipeW,
+        Threading::{CreateEventW, ResetEvent, WaitForSingleObject},
+    },
     UI::{
         Shell::{
             NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -18,7 +32,7 @@ use windows::Win32::{
         },
     },
 };
-use windows_core::{GUID, PCWSTR};
+use windows_core::{GUID, Owned, PCWSTR};
 
 // ============================================================================
 // Constants
@@ -281,10 +295,112 @@ unsafe fn read_shared_string(owner: HWND, lparam: LPARAM) -> Option<String> {
 // IPC Implementation
 // ============================================================================
 
-/// Sends a message through the IPC channel to the main process
+/// Sends a message through the IPC channel to the main process.
+///
+/// This runs inside explorer.exe, which keeps the DLL only while the hook is installed: when
+/// Seelen quits (or restarts), the DLL is unloaded but threads it started keep running there,
+/// and the next time one of them wakes up explorer crashes executing the unloaded code (seen
+/// twice in explorer crash dumps: threads of `interprocess`'s linger pool, created when a send
+/// timed out while Seelen was restarting). So the exchange is done here with plain Win32 calls
+/// on the calling thread only: no helper threads, overlapped I/O with a deadline instead.
 fn send_via_ipc(message: AppMessage) {
     // If it fails, we simply ignore it (we don't want to crash the hook)
-    let _ = AppIpc::send_sync(&message);
+    let Ok(mut request) = message.to_bytes() else {
+        return;
+    };
+    request.push(END_OF_TRANSMISSION_BLOCK);
+    let _ = unsafe { pipe_exchange(&AppIpc::path(), &request, IPC_TIMEOUT) };
+}
+
+/// Writes `request` to the named pipe at `path` and reads the reply up to the end-of-transmission
+/// byte, giving up once `timeout` has passed.
+unsafe fn pipe_exchange(path: &str, request: &[u8], timeout: Duration) -> windows_core::Result<()> {
+    unsafe {
+        let deadline = Instant::now() + timeout;
+        let name: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let pipe = loop {
+            match CreateFileW(
+                PCWSTR(name.as_ptr()),
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            ) {
+                Ok(handle) => break Owned::new(handle),
+                Err(err) if err.code() == ERROR_PIPE_BUSY.to_hresult() => {
+                    let left = millis_left(deadline)?;
+                    let _ = WaitNamedPipeW(PCWSTR(name.as_ptr()), left);
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        let event = Owned::new(CreateEventW(None, true, false, PCWSTR::null())?);
+
+        let mut sent = 0;
+        while sent < request.len() {
+            let chunk = &request[sent..];
+            sent += overlapped_io(*pipe, *event, deadline, |ov| {
+                WriteFile(*pipe, Some(chunk), None, Some(ov))
+            })?;
+        }
+
+        let mut reply = [0u8; 256];
+        loop {
+            let read = overlapped_io(*pipe, *event, deadline, |ov| {
+                ReadFile(*pipe, Some(&mut reply), None, Some(ov))
+            })?;
+            if read == 0 || reply[..read].contains(&END_OF_TRANSMISSION_BLOCK) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// Starts one overlapped read or write and waits for it until `deadline`; on timeout the
+/// operation is cancelled and awaited, so the `OVERLAPPED` on this stack is never used afterwards.
+unsafe fn overlapped_io(
+    pipe: HANDLE,
+    event: HANDLE,
+    deadline: Instant,
+    start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>,
+) -> windows_core::Result<usize> {
+    unsafe {
+        ResetEvent(event)?;
+        let mut ov = OVERLAPPED {
+            hEvent: event,
+            ..Default::default()
+        };
+        if let Err(err) = start(&mut ov) {
+            if err.code() != ERROR_IO_PENDING.to_hresult() {
+                return Err(err);
+            }
+            let left = millis_left(deadline).unwrap_or(0);
+            if WaitForSingleObject(event, left) != WAIT_OBJECT_0 {
+                let _ = CancelIoEx(pipe, Some(&ov));
+                let mut ignored = 0;
+                let _ = GetOverlappedResult(pipe, &ov, &mut ignored, true);
+                return Err(windows_core::Error::from_hresult(
+                    windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult(),
+                ));
+            }
+        }
+        let mut transferred = 0;
+        GetOverlappedResult(pipe, &ov, &mut transferred, false)?;
+        Ok(transferred as usize)
+    }
+}
+
+/// Milliseconds until `deadline`, or a timeout error once it has passed.
+fn millis_left(deadline: Instant) -> windows_core::Result<u32> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(windows_core::Error::from_hresult(
+            windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult(),
+        ));
+    }
+    Ok(left.as_millis().max(1) as u32)
 }
 
 // ============================================================================
