@@ -179,6 +179,18 @@ pub fn unregister_app_bar(webview: &tauri::WebviewWindow) -> Result<()> {
     Ok(())
 }
 
+/// Unregisters the webview's app bar, if it is one, before its window goes away. A destroyed app
+/// bar that was never removed makes the shell drop the area reserved by the next one (seen when
+/// the toolbar webview is recreated: maximized windows went under the new toolbar).
+pub fn release_app_bar(webview: &tauri::WebviewWindow) -> Result<()> {
+    let addr = hwnd(webview)?.0 as isize;
+    let is_registered = REGISTERED_BARS.lock().iter().any(|bar| bar.hwnd == addr);
+    if is_registered {
+        unregister_app_bar(webview)?;
+    }
+    Ok(())
+}
+
 /// The shell forgets every app bar when it restarts (e.g. after an Explorer crash): the work
 /// area then covers the whole screen and maximized windows go under the toolbar. This listens
 /// for `TaskbarCreated` on a hidden top-level window (message-only windows don't get broadcasts)
@@ -352,6 +364,50 @@ pub fn simulate_memory_pressure(webview: &tauri::WebviewWindow) {
             }
         })
         .log_error();
+}
+
+/// Calls `on_exit` (on the UI thread) when the WebView2 browser process behind the webview ends
+/// unexpectedly, e.g. killed by a third-party "game booster". The webview is closed for good then:
+/// reloading it fails, only a new webview recovers.
+///
+/// The handler lives as long as the webview, so its token is not kept: the webview drops it when
+/// it is destroyed.
+pub fn on_browser_process_exited<F>(webview: &tauri::WebviewWindow, on_exit: F) -> Result<()>
+where
+    F: Fn() + Send + 'static,
+{
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        },
+        ProcessFailedEventHandler,
+    };
+
+    webview.with_webview(move |platform_webview| {
+        let controller = platform_webview.controller();
+        let result = (|| unsafe {
+            let core_webview = controller.CoreWebView2()?;
+            let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    on_exit();
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            core_webview.add_ProcessFailed(&handler, &mut token)
+        })();
+
+        if let Err(err) = result {
+            log::error!("Failed to watch the webview browser process: {err:?}");
+        }
+    })?;
+    Ok(())
 }
 
 // SAFETY: HWND in windows 0.61 (tauri) and 0.62 (ours) share the same memory layout

@@ -173,6 +173,15 @@ pub fn simulate_memory_pressure(webview: &tauri::WebviewWindow) {
     imp::simulate_memory_pressure(webview)
 }
 
+/// Calls `on_exit` when the browser process behind the webview ends unexpectedly. The webview
+/// can't be reloaded after that, it has to be created again.
+pub fn on_browser_process_exited<F>(webview: &tauri::WebviewWindow, on_exit: F) -> Result<()>
+where
+    F: Fn() + Send + 'static,
+{
+    imp::on_browser_process_exited(webview, on_exit)
+}
+
 impl Drop for WidgetWebview {
     fn drop(&mut self) {
         // Only destroy if Tauri's manager still holds the window. When
@@ -181,6 +190,7 @@ impl Drop for WidgetWebview {
         // would cause re-entrant ZwUserDestroyWindow → FATAL_USER_CALLBACK_EXCEPTION.
         let label = self.0.label().to_owned();
         if get_app_handle().get_webview_window(&label).is_some() {
+            imp::release_app_bar(&self.0).log_error();
             let _ = self.0.destroy();
         }
     }

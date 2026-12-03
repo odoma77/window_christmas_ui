@@ -1,6 +1,7 @@
 use std::{
-    sync::{Arc, atomic::AtomicU8},
-    time::Duration,
+    collections::HashMap,
+    sync::{Arc, LazyLock, atomic::AtomicU8},
+    time::{Duration, Instant},
 };
 
 use seelen_core::{
@@ -13,11 +14,12 @@ use uuid::Uuid;
 
 use crate::{
     app::get_app_handle,
+    error::ResultLogExt,
     get_tokio_handle,
     resources::RESOURCES,
     state::FULL_STATE,
     system_modules::monitors::MonitorManager,
-    utils::lock_free::SyncHashMap,
+    utils::lock_free::{SyncHashMap, TracedMutex},
     widgets::{
         WidgetWebviewLabel,
         manager::{GAME_MODE_ACTIVE, WIDGET_MANAGER},
@@ -33,13 +35,23 @@ pub enum PodSource {
 
 const LIVENESS_PROVE_INTERVAL: Duration = Duration::from_secs(5);
 const LIVENESS_PROVE_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
-const LIVENESS_PROVE_MAX_RETRIES: u8 = 5;
+/// Failed liveness proves answered with a reload; the next one recreates the webview instead,
+/// which also recovers a webview whose WebView2 browser process is gone (reloads fail then).
+const LIVENESS_SOFT_RESTARTS: u8 = 2;
+/// A widget recreated this many times within `HARD_RESTART_WINDOW` is given up on (error dialog),
+/// so a widget that is broken for good doesn't get recreated forever.
+const MAX_HARD_RESTARTS: usize = 3;
+const HARD_RESTART_WINDOW: Duration = Duration::from_secs(120);
 // Grace period after session resume or soft_restart to let the webview finish reloading.
 const LIVENESS_RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(10);
 // Widgets sit occluded/background almost all the time, so the OS never signals real
 // memory pressure to their renderer and the JS heap balloons unchecked. Simulating it
 // periodically forces WebView2 to actually release freed pages back to the OS.
 const MEMORY_PRESSURE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// When each widget webview (by raw label) was recreated lately, see `MAX_HARD_RESTARTS`.
+static HARD_RESTARTS: LazyLock<TracedMutex<HashMap<String, Vec<Instant>>>> =
+    LazyLock::new(|| TracedMutex::new(HashMap::new()));
 
 pub struct WidgetDeployment {
     pub definition: Arc<Widget>,
@@ -219,6 +231,14 @@ impl WidgetPod {
         }
     }
 
+    /// First half of `hard_restart`: hands over the webview so the caller can destroy it once the
+    /// widget locks are released.
+    fn take_window_for_hard_restart(&mut self) -> Option<WidgetWebview> {
+        let window = self.window.take()?;
+        self.set_status(WidgetStatus::Restarting);
+        Some(window)
+    }
+
     fn run(&mut self, definition: &Widget) {
         if self.status() != &WidgetStatus::Pending {
             return;
@@ -260,6 +280,22 @@ impl WidgetPod {
                 });
             }
         });
+
+        // Third-party "game boosters" (e.g. OMEN Gaming Hub) kill msedgewebview2.exe: every
+        // widget goes blank and reloads fail, so recreate the webview right away.
+        let label = self.label.clone();
+        webview::on_browser_process_exited(&window.0, move || {
+            let label = label.clone();
+            // Off the UI thread: destroying and creating webviews from inside a WebView2 event
+            // handler would be re-entrant.
+            std::thread::spawn(move || {
+                log::warn!("WebView2 browser process of {label} exited, recreating the webview.");
+                if !hard_restart(&label) {
+                    log::error!("{label} was recreated too often lately, not recreating it again.");
+                }
+            });
+        })
+        .log_error();
 
         if definition.debug {
             window.0.open_devtools();
@@ -326,15 +362,19 @@ impl WidgetPod {
                         retries.store(0, std::sync::atomic::Ordering::SeqCst);
                     }
                     _ = tokio::time::sleep(LIVENESS_PROVE_WAIT_TIMEOUT) => {
-                        let attempt = retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        log::warn!("Liveness prove failed for {label} (attempt {}/{LIVENESS_PROVE_MAX_RETRIES}), reloading webview.", attempt + 1);
+                        let attempt = retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
 
-                        if attempt < LIVENESS_PROVE_MAX_RETRIES {
+                        if attempt <= LIVENESS_SOFT_RESTARTS {
+                            log::warn!("Liveness prove failed for {label} (attempt {attempt}), reloading webview.");
                             WIDGET_MANAGER.deployments.get(&label.widget_id, |deployment| {
                                 deployment.pods.get(&label, |pod| {
                                     pod.soft_restart();
                                 });
                             });
+                        } else if hard_restart(&label) {
+                            // this pod is replaced by a new one, with its own liveness prove
+                            log::warn!("Liveness prove failed for {label} (attempt {attempt}), recreated the webview.");
+                            break;
                         } else {
                             log::error!("Liveness prove failed for {label} too many times, giving up.");
                             let lang = rust_i18n::locale();
@@ -371,5 +411,67 @@ impl Drop for WidgetPod {
         if let Some(handle) = self.memory_pressure_handle.take() {
             handle.abort();
         }
+    }
+}
+
+/// Recreates the widget webview from scratch: destroying its window makes its `Destroyed` handler
+/// replace the pod with a new one. Unlike a reload, this recovers a webview whose WebView2
+/// browser process is gone. Returns false, doing nothing, when the widget was already recreated
+/// `MAX_HARD_RESTARTS` times within `HARD_RESTART_WINDOW`.
+fn hard_restart(label: &WidgetWebviewLabel) -> bool {
+    if !record_hard_restart(&mut HARD_RESTARTS.lock(), &label.raw, Instant::now()) {
+        return false;
+    }
+
+    let window = WIDGET_MANAGER
+        .deployments
+        .get(&label.widget_id, |deployment| {
+            deployment
+                .pods
+                .get(label, |pod| pod.take_window_for_hard_restart())
+        })
+        .flatten()
+        .flatten();
+    // Dropped out of the widget locks: this destroys the native window.
+    drop(window);
+    true
+}
+
+/// Records a hard restart of `key` at `now` unless it already had `MAX_HARD_RESTARTS` within
+/// `HARD_RESTART_WINDOW`; returns whether it was recorded (allowed).
+fn record_hard_restart(
+    history: &mut HashMap<String, Vec<Instant>>,
+    key: &str,
+    now: Instant,
+) -> bool {
+    let restarts = history.entry(key.to_owned()).or_default();
+    restarts.retain(|at| now.duration_since(*at) < HARD_RESTART_WINDOW);
+    if restarts.len() >= MAX_HARD_RESTARTS {
+        return false;
+    }
+    restarts.push(now);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hard_restarts_are_limited_within_the_window() {
+        let mut history = HashMap::new();
+        let start = Instant::now();
+        for _ in 0..MAX_HARD_RESTARTS {
+            assert!(record_hard_restart(&mut history, "a", start));
+        }
+        assert!(!record_hard_restart(&mut history, "a", start));
+        // other widgets have their own budget
+        assert!(record_hard_restart(&mut history, "b", start));
+        // once the window has passed, restarts are allowed again
+        assert!(record_hard_restart(
+            &mut history,
+            "a",
+            start + HARD_RESTART_WINDOW
+        ));
     }
 }
